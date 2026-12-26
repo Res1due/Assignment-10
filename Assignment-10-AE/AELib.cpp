@@ -26,7 +26,7 @@ void AbstractExecution::updateStateOnCopy(const CopyStmt *copy)
     AbstractState &as = getAbsStateFromTrace(node);
     auto lhs = copy->getLHSVarID();
     auto rhs = copy->getRHSVarID();
-    // TODO: your code starts from here
+    as[lhs] = as[rhs];
 }
 
 
@@ -36,7 +36,7 @@ void AbstractExecution::updateStateOnStore(const StoreStmt *store)
     AbstractState &as = getAbsStateFromTrace(node);
     auto lhs = store->getLHSVarID();
     auto rhs = store->getRHSVarID();
-    // TODO: your code starts from here
+    as.storeValue(lhs, as[rhs]);
 }
 
 
@@ -46,7 +46,7 @@ void AbstractExecution::updateStateOnLoad(const LoadStmt *load)
     AbstractState &as = getAbsStateFromTrace(node);
     auto lhs = load->getLHSVarID();
     auto rhs = load->getRHSVarID();
-    // TODO: your code starts from here
+    as[lhs] = as.loadValue(rhs);
 }
 
 
@@ -55,7 +55,7 @@ void AbstractExecution::updateStateOnGep(const GepStmt *gep)
     AbstractState &as = getAbsStateFromTrace(gep->getICFGNode());
     u32_t rhs = gep->getRHSVarID();
     u32_t lhs = gep->getLHSVarID();
-    // TODO: your code starts from here
+    as[lhs] = as.getGepObjAddrs(rhs, as.getElementIndex(gep));
 }
 
 
@@ -65,7 +65,12 @@ void AbstractExecution::updateStateOnPhi(const PhiStmt *phi)
     AbstractState &as = getAbsStateFromTrace(icfgNode);
     u32_t res = phi->getResID();
     auto rhs = AbstractValue();
-    // TODO: your code starts from here
+    for (u32_t i = 0; i < phi->getOpVarNum(); ++i)
+    {
+        u32_t curId = phi->getOpVarID(i);
+        rhs.join_with(as[curId]);
+    }
+    as[res] = rhs;
 }
 
 
@@ -86,23 +91,23 @@ void AbstractExecution::updateStateOnBinary(const BinaryOPStmt *binary)
 
     if (opCode == BinaryOPStmt::Add || opCode == BinaryOPStmt::FAdd)
     {
-        // TODO: handle add
+        resVal = lhs + rhs;
     }
     else if (opCode == BinaryOPStmt::Sub || opCode == BinaryOPStmt::FSub)
     {
-        // TODO: handle subtraction
+        resVal = lhs - rhs;
     }
     else if (opCode == BinaryOPStmt::Mul || opCode == BinaryOPStmt::FMul)
     {
-        // TODO: handle multiplication
+        resVal = lhs * rhs;
     }
     else if (opCode == BinaryOPStmt::SDiv || opCode == BinaryOPStmt::FDiv || opCode == BinaryOPStmt::UDiv)
     {
-        // TODO: handle division
+        resVal = lhs / rhs;
     }
     else if (opCode == BinaryOPStmt::SRem || opCode == BinaryOPStmt::FRem || opCode == BinaryOPStmt::URem)
     {
-        // TODO: handle remainder
+        resVal = lhs % rhs;
     }
     else if (opCode == BinaryOPStmt::Xor)
     {
@@ -136,7 +141,54 @@ void AbstractExecution::handleCycleWTO(const ICFGCycleWTO *cycle)
     // Infinite loop until a fixpoint is reached,
     for (u32_t cur_iter = 0;; cur_iter++)
     {
-        // TODO: your code start from here
+        AbstractState cur_state;
+        bool feasible = mergeStatesFromPredecessors(cycle_head, cur_state);
+        if (!feasible)
+            return;
+
+        if (cur_iter == 0)
+        {
+            preAbsTrace[cycle_head] = cur_state;
+        }
+        else if (cur_iter >= Options::WidenDelay())
+        {
+            AbstractState prev_state = preAbsTrace[cycle_head];
+            if (increasing)
+            {
+                preAbsTrace[cycle_head] = prev_state.widening(cur_state);
+                if (preAbsTrace[cycle_head] == prev_state)
+                {
+                    increasing = false;
+                    continue;
+                }
+            }
+            else
+            {
+                preAbsTrace[cycle_head] = prev_state.narrowing(cur_state);
+                if (preAbsTrace[cycle_head] == prev_state)
+                {
+                    break;
+                }
+            }
+        }
+        else
+        {
+            if (preAbsTrace[cycle_head] == cur_state)
+                break;
+            preAbsTrace[cycle_head] = cur_state;
+        }
+
+        postAbsTrace[cycle_head] = preAbsTrace[cycle_head];
+        for (const SVFStmt *stmt : cycle_head->getSVFStmts())
+        {
+            updateAbsState(stmt);
+        }
+        if (const CallICFGNode *callnode = SVFUtil::dyn_cast<CallICFGNode>(cycle_head))
+        {
+            handleCallSite(callnode);
+        }
+
+        handleWTOComponents(cycle->getWTOComponents());
     }
 }
 
